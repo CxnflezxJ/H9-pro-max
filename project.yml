@@ -18,7 +18,15 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
+        CFBundleDisplayName: "H9 Steps"
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
         UILaunchScreen: {}
-        NSMotionUsageDescription: "แอปต้องการเข้าถึงเซ็นเซอร์เคลื่อนไหวเพื่อใช้นับก้าวเดิน"
-        NSBluetoothAlwaysUsageDescription: "แอปต้องการใช้ Bluetooth เพื่อเชื่อมต่อกับนาฬิกา"
-        NSBluetoothPeripheralUsageDescription: "แอปต้องการใช้ Bluetooth เพื่อส่งข้อความแจ้งเตือน"
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - bluetooth-central
+        NSMotionUsageDescription: "แอปต้องการเข้าถึงเซ็นเซอร์เคลื่อนไหวเพื่อนับก้าวเดินจาก iPhone"
+        NSBluetoothAlwaysUsageDescription: "แอปต้องการใช้ Bluetooth เพื่อเชื่อมต่อกับนาฬิกา H9 Pro Max"
+        NSBluetoothPeripheralUsageDescription: "แอปต้องการใช้ Bluetooth เพื่อส่งข้อความแจ้งเตือนไปยังนาฬิกา"
