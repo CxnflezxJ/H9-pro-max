@@ -1,0 +1,24 @@
+name: MyPedometerApp
+options:
+  bundleIdPrefix: com.mywatch
+  deploymentTarget:
+    iOS: "15.0"
+
+targets:
+  MyPedometerApp:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mywatch.pedometer
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Sources/Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSMotionUsageDescription: "แอปต้องการเข้าถึงเซ็นเซอร์เคลื่อนไหวเพื่อใช้นับก้าวเดิน"
+        NSBluetoothAlwaysUsageDescription: "แอปต้องการใช้ Bluetooth เพื่อเชื่อมต่อกับนาฬิกา"
+        NSBluetoothPeripheralUsageDescription: "แอปต้องการใช้ Bluetooth เพื่อส่งข้อความแจ้งเตือน"
