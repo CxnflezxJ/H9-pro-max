@@ -5,7 +5,7 @@ import UIKit
 class DiskCachedTileOverlay: MKTileOverlay {
     static var cacheFolder: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let folder = docs.appendingPathComponent("MapTiles", isDirectory: true)
+        let folder = docs.appendingPathComponent("CartoTilesV2", isDirectory: true)
         if !FileManager.default.fileExists(atPath: folder.path) {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
@@ -19,24 +19,22 @@ class DiskCachedTileOverlay: MKTileOverlay {
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
         let localURL = Self.tileFileURL(z: path.z, x: path.x, y: path.y)
 
-        // 1. อ่านไฟล์แผนที่จากความจำเครื่องทันที (ทำงานได้แม้อยู่ในโหมดเครื่องบิน/ปิดเน็ต)
         if let cached = try? Data(contentsOf: localURL), !cached.isEmpty {
             result(cached, nil)
             return
         }
 
-        // 2. ถ้าต่อเน็ตอยู่จะโหลดและเซฟเก็บอัตโนมัติ แต่ถ้าปิดเน็ตจะวาดตารางพิกัดออฟไลน์ให้ทันที
-        guard let url = URL(string: "https://tile.openstreetmap.org/\(path.z)/\(path.x)/\(path.y).png") else {
+        guard let url = URL(string: "https://a.basemaps.cartocdn.com/rastertiles/voyager/\(path.z)/\(path.x)/\(path.y).png") else {
             result(Self.makeOfflineGridTile(), nil)
             return
         }
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        req.setValue("H9StepsTracker/2.0 (iOS Offline Personal Map)", forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 6)
+        req.setValue("com.mywatch.pedometer/2.1", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { data, resp, _ in
             if let http = resp as? HTTPURLResponse, http.statusCode == 200,
-               let valid = data, !valid.isEmpty {
+               let valid = data, valid.count > 400 {
                 try? valid.write(to: localURL, options: .atomic)
                 result(valid, nil)
             } else {
@@ -92,7 +90,6 @@ struct OfflineMapView: UIViewRepresentable {
     func updateUIView(_ mapView: MKMapView, context: Context) {
         let coord = context.coordinator
 
-        // 1. จัดการเลเยอร์แผนที่ออฟไลน์
         if coord.lastOfflineFlag != useOfflineTiles || coord.lastTileReload != tileReloadTrigger {
             coord.lastOfflineFlag = useOfflineTiles
             coord.lastTileReload = tileReloadTrigger
@@ -107,7 +104,6 @@ struct OfflineMapView: UIViewRepresentable {
             }
         }
 
-        // 2. วาดเส้นทางเดิน (ทั้งเส้นทางสด หรือประวัติเส้นทางที่เลือกดู)
         let displayPoints = selectedSession?.points ?? activePoints
         let sessionID = selectedSession?.id
 
@@ -138,7 +134,6 @@ struct OfflineMapView: UIViewRepresentable {
             }
         }
 
-        // 3. เลื่อนกล้องเมื่อกดปุ่มตำแหน่งปัจจุบัน หรือเมื่อกดเลือกดูเส้นทางเก่า
         if coord.lastCameraTrigger != cameraTrigger {
             coord.lastCameraTrigger = cameraTrigger
 

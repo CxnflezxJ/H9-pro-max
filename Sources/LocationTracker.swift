@@ -22,7 +22,7 @@ struct WalkSession: Codable, Identifiable {
 
 class LocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var isRecording: Bool = false
-    @Published var useOfflineTiles: Bool = true
+    @Published var useOfflineTiles: Bool = false
     @Published var currentCoordinate: CLLocationCoordinate2D?
     @Published var activePoints: [RoutePoint] = []
     @Published var currentDistanceMeters: Double = 0
@@ -161,7 +161,6 @@ class LocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
             return
         }
 
-        // บันทึกเฉพาะจุดที่สัญญาณดาวเทียมคมชัด (<= 35 เมตร)
         guard loc.horizontalAccuracy <= 35 else { return }
 
         if let prev = lastAcceptedLocation {
@@ -173,7 +172,6 @@ class LocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
         lastAcceptedLocation = loc
         activePoints.append(RoutePoint(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, timestamp: loc.timestamp))
 
-        // แจ้งเตือนเข้านาฬิกาทุกระยะ 500 เมตร (0.5 กม.)
         let halfKmCount = Int(currentDistanceMeters / 500.0)
         if halfKmCount >= 1 && halfKmCount > lastHalfKmNotified {
             lastHalfKmNotified = halfKmCount
@@ -182,7 +180,7 @@ class LocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
-    // MARK: - ดาวน์โหลดแผ่นแผนที่รอบตัวเก็บลงเครื่องไว้ดูตอนไม่มีเน็ต
+    // MARK: - ดาวน์โหลดแผนที่ผ่าน CARTO Voyager CDN (ไม่ติดบล็อก OSM)
 
     func downloadOfflineAreaAroundMe() {
         guard !isDownloadingTiles else { return }
@@ -212,7 +210,8 @@ class LocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
         if index >= list.count {
             DispatchQueue.main.async {
                 self.isDownloadingTiles = false
-                self.tileDownloadStatus = "โหลดแผนที่รอบตัวครบ \(list.count) บล็อกแล้ว! ปิดเน็ตเดินได้เลย"
+                self.useOfflineTiles = true
+                self.tileDownloadStatus = "โหลดแผนที่ออฟไลน์ครบ \(savedCount) บล็อกแล้ว! ปิดเน็ตเดินได้เลย (© OSM, CARTO)"
                 self.tileReloadTrigger += 1
             }
             return
@@ -230,22 +229,22 @@ class LocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
             return
         }
 
-        guard let url = URL(string: "https://tile.openstreetmap.org/\(item.0)/\(item.1)/\(item.2).png") else {
+        guard let url = URL(string: "https://a.basemaps.cartocdn.com/rastertiles/voyager/\(item.0)/\(item.1)/\(item.2).png") else {
             downloadNextTile(list: list, index: index + 1, savedCount: savedCount)
             return
         }
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.setValue("H9StepsTracker/2.0 (iOS Offline Personal Map)", forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 10)
+        req.setValue("com.mywatch.pedometer/2.1", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
             var nextSaved = savedCount
             if let http = resp as? HTTPURLResponse, http.statusCode == 200,
-               let valid = data, !valid.isEmpty {
+               let valid = data, valid.count > 400 {
                 try? valid.write(to: fileURL, options: .atomic)
                 nextSaved += 1
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.07) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.06) {
                 self?.downloadNextTile(list: list, index: index + 1, savedCount: nextSaved)
             }
         }.resume()
@@ -258,8 +257,6 @@ class LocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
         let y = Int(floor((1.0 - log(tan(latRad) + 1.0 / cos(latRad)) / .pi) / 2.0 * n))
         return (x, y)
     }
-
-    // MARK: - จัดเก็บประวัติเส้นทางลงเครื่อง (JSON ออฟไลน์)
 
     private func saveSessionsToDisk() {
         if let data = try? JSONEncoder().encode(savedSessions) {
