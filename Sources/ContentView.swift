@@ -8,15 +8,15 @@ struct ContentView: View {
     var body: some View {
         NavigationView {
             ScrollView {
-                VStack(spacing: 20) {
-                    // การ์ดแสดงจำนวนก้าวเดิน
+                VStack(spacing: 18) {
+                    // 1. การ์ดก้าวเดินจาก iPhone
                     VStack(spacing: 10) {
-                        Text("ก้าวเดินวันนี้ (จาก iPhone)")
+                        Text("ก้าวเดินวันนี้ (จากชิป iPhone)")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
 
                         Text("\(pedometer.steps)")
-                            .font(.system(size: 60, weight: .bold, design: .rounded))
+                            .font(.system(size: 56, weight: .bold, design: .rounded))
                             .foregroundColor(.blue)
 
                         ProgressView(value: min(Double(pedometer.steps), Double(dailyGoal)), total: Double(dailyGoal))
@@ -39,19 +39,46 @@ struct ContentView: View {
                     .background(Color(.secondarySystemBackground))
                     .cornerRadius(16)
 
-                    // ตั้งค่าส่งอัตโนมัติ
-                    Toggle("แจ้งเตือนขึ้นนาฬิกาทุก 1,000 ก้าว", isOn: $pedometer.autoSyncEvery1000)
-                        .padding()
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(12)
+                    // 2. โหมดแจ้งเตือนผ่านระบบ iOS (ANCS - แนะนำที่สุด)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("วิธีที่ 1: ส่งผ่านแจ้งเตือนระบบ iOS (แนะนำ)")
+                            .font(.headline)
 
-                    // การ์ดควบคุม Bluetooth นาฬิกา
+                        Text("ใช้คู่กับแอป Laxasfit เดิมได้เลย (เปิด 'แชร์การแจ้งเตือนของระบบ' ใน Bluetooth iPhone และเปิดแจ้งเตือนแอปอื่นใน Laxasfit)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+
+                        Toggle("ส่งเข้านาฬิกาอัตโนมัติทุก 1,000 ก้าว", isOn: $pedometer.autoSyncEvery1000)
+                            .font(.subheadline)
+
+                        Button(action: {
+                            pedometer.sendIOSNotification(delaySeconds: 3.0)
+                        }) {
+                            Text("ทดสอบส่งเข้านาฬิกา (กดแล้วล็อกจอใน 3 วิ)")
+                                .bold()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Color.green)
+                                .foregroundColor(.white)
+                                .cornerRadius(10)
+                        }
+
+                        Text(pedometer.notifyStatus)
+                            .font(.caption)
+                            .foregroundColor(.blue)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(16)
+
+                    // 3. โหมดยิงคำสั่ง BLE โดยตรง + Inspector
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Circle()
                                 .fill(ble.isConnected ? Color.green : Color.orange)
                                 .frame(width: 10, height: 10)
-                            Text(ble.isConnected ? "เชื่อมต่อแล้ว: \(ble.connectedName)" : "ยังไม่ได้เชื่อมต่อนาฬิกา")
+                            Text(ble.isConnected ? "BLE ตรง: \(ble.connectedName)" : "วิธีที่ 2: เชื่อมต่อ BLE โดยตรง")
                                 .font(.headline)
                             Spacer()
                         }
@@ -60,11 +87,18 @@ struct ContentView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
 
+                        Text(ble.debugLog)
+                            .font(.system(size: 11, design: .monospaced))
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(.tertiarySystemBackground))
+                            .cornerRadius(8)
+
                         if ble.isConnected {
                             Button(action: {
                                 ble.sendStepNotification(steps: pedometer.steps, distanceKm: pedometer.distanceMeters / 1000)
                             }) {
-                                Text("ส่งจำนวนก้าวไปนาฬิกาตอนนี้")
+                                Text("ยิงข้อความก้าวเดินผ่าน BLE ตอนนี้")
                                     .bold()
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
@@ -75,7 +109,7 @@ struct ContentView: View {
 
                             HStack(spacing: 12) {
                                 Button(action: { ble.findWatch() }) {
-                                    Text("สั่นทดสอบ")
+                                    Text("สั่นทดสอบ BLE")
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 8)
                                         .background(Color(.tertiarySystemFill))
@@ -93,7 +127,7 @@ struct ContentView: View {
                             }
                         } else {
                             Button(action: { ble.startScan() }) {
-                                Text(ble.isScanning ? "กำลังสแกน..." : "สแกนหานาฬิกา H9 Pro Max")
+                                Text(ble.isScanning ? "กำลังสแกน..." : "สแกนหาช่องสัญญาณ BLE นาฬิกา")
                                     .bold()
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
@@ -105,8 +139,6 @@ struct ContentView: View {
 
                             if !ble.discoveredPeripherals.isEmpty {
                                 Divider()
-                                Text("แตะเลือกนาฬิกาเพื่อเชื่อมต่อ:")
-                                    .font(.caption.bold())
                                 ForEach(ble.discoveredPeripherals, id: \.identifier) { device in
                                     Button(action: { ble.connect(to: device) }) {
                                         HStack {
@@ -133,9 +165,12 @@ struct ContentView: View {
             }
             .navigationTitle("H9 Steps")
             .onAppear {
+                pedometer.requestNotificationPermission()
                 pedometer.startTracking()
                 pedometer.onMilestoneReached = { steps, distMeters in
-                    ble.sendStepNotification(steps: steps, distanceKm: distMeters / 1000)
+                    if ble.isConnected {
+                        ble.sendStepNotification(steps: steps, distanceKm: distMeters / 1000)
+                    }
                 }
             }
         }

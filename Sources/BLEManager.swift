@@ -2,21 +2,39 @@ import Foundation
 import CoreBluetooth
 import Combine
 
+enum WatchProtocolMode {
+    case cdFitPro
+    case dfLaxasfit
+}
+
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var isConnected = false
     @Published var isScanning = false
     @Published var connectedName = "-"
     @Published var statusMessage = "พร้อมเชื่อมต่อ Bluetooth"
+    @Published var debugLog = "กดเชื่อมต่อเพื่อดูรหัสช่องสัญญาณของนาฬิกา"
     @Published var discoveredPeripherals: [CBPeripheral] = []
 
     private var centralManager: CBCentralManager!
     private var targetPeripheral: CBPeripheral?
     private var writeCharacteristic: CBCharacteristic?
-
-    private let serviceUUID = CBUUID(string: "AE00")
-    private let writeUUID = CBUUID(string: "AE01")
-    private let notifyUUID = CBUUID(string: "AE02")
+    private var allWritableChars: [CBCharacteristic] = []
+    private var foundItems: [String] = []
+    private var hasRunHandshake = false
+    private var protocolMode: WatchProtocolMode = .cdFitPro
     private let savedWatchKey = "SavedWatchUUID"
+
+    private let knownLookupServices: [CBUUID] = [
+        CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9D"),
+        CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9F"),
+        CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"),
+        CBUUID(string: "FF00"),
+        CBUUID(string: "FFF0"),
+        CBUUID(string: "FFE0"),
+        CBUUID(string: "AE00"),
+        CBUUID(string: "180F"),
+        CBUUID(string: "180A")
+    ]
 
     override init() {
         super.init()
@@ -25,7 +43,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn {
-            statusMessage = "Bluetooth พร้อมใช้งาน กดสแกนเพื่อเชื่อมต่อ"
+            statusMessage = "Bluetooth พร้อมใช้งาน"
             tryAutoReconnect()
         } else {
             isConnected = false
@@ -35,7 +53,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
 
     private func tryAutoReconnect() {
-        // 1. เช็กอุปกรณ์ที่เคยเชื่อมต่อไว้
         if let uuidStr = UserDefaults.standard.string(forKey: savedWatchKey),
            let uuid = UUID(uuidString: uuidStr) {
             let known = centralManager.retrievePeripherals(withIdentifiers: [uuid])
@@ -43,11 +60,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
                 connect(to: first)
                 return
             }
-        }
-        // 2. เช็กอุปกรณ์ AE00 ที่ต่อกับระบบ iOS อยู่แล้ว
-        let connected = centralManager.retrieveConnectedPeripherals(withServices: [serviceUUID])
-        if let first = connected.first {
-            connect(to: first)
         }
     }
 
@@ -58,8 +70,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         }
         discoveredPeripherals.removeAll()
 
-        // ดึงตัวที่ต่อค้างในระบบ iOS มาแสดงด้วย
-        let systemConnected = centralManager.retrieveConnectedPeripherals(withServices: [serviceUUID])
+        let systemConnected = centralManager.retrieveConnectedPeripherals(withServices: knownLookupServices)
         for p in systemConnected where !discoveredPeripherals.contains(where: { $0.identifier == p.identifier }) {
             discoveredPeripherals.append(p)
         }
@@ -68,7 +79,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         statusMessage = "กำลังสแกนหานาฬิกา..."
         centralManager.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             guard let self = self, self.isScanning else { return }
             self.stopScan()
         }
@@ -78,18 +89,25 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         centralManager.stopScan()
         isScanning = false
         if !isConnected {
-            statusMessage = discoveredPeripherals.isEmpty ? "ไม่พบอุปกรณ์ ลองตัดต่อ Bluetooth นาฬิกาใหม่" : "เลือกนาฬิกาจากรายการด้านล่าง"
+            statusMessage = discoveredPeripherals.isEmpty
+                ? "ไม่พบอุปกรณ์ ลองปิดแอป Laxasfit เดิมชั่วคราวแล้วสแกนใหม่"
+                : "แตะเลือกนาฬิกาจากรายการด้านล่าง"
         }
     }
 
     func connect(to peripheral: CBPeripheral) {
         stopScan()
         targetPeripheral = peripheral
+        writeCharacteristic = nil
+        allWritableChars.removeAll()
+        foundItems.removeAll()
+        hasRunHandshake = false
         statusMessage = "กำลังเชื่อมต่อ \(peripheral.name ?? "Watch")..."
         centralManager.connect(peripheral, options: nil)
     }
 
     func disconnect() {
+        UserDefaults.standard.removeObject(forKey: savedWatchKey)
         if let p = targetPeripheral {
             centralManager.cancelPeripheralConnection(p)
         }
@@ -105,66 +123,114 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         isConnected = true
         connectedName = peripheral.name ?? "H9 Pro Max"
-        statusMessage = "เชื่อมต่อ \(connectedName) สำเร็จ"
+        statusMessage = "เชื่อมต่อแล้ว กำลังค้นหาช่องสัญญาณ..."
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: savedWatchKey)
 
         peripheral.delegate = self
-        peripheral.discoverServices([serviceUUID])
+        peripheral.discoverServices(nil)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         isConnected = false
         writeCharacteristic = nil
-        statusMessage = "นาฬิกาตัดการเชื่อมต่อ กำลังรอเชื่อมต่อใหม่..."
-        centralManager.connect(peripheral, options: nil)
+        hasRunHandshake = false
+        statusMessage = "ตัดการเชื่อมต่อแล้ว"
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard let services = peripheral.services else { return }
-        for service in services where service.uuid == serviceUUID {
-            peripheral.discoverCharacteristics([writeUUID, notifyUUID], for: service)
+        for service in services {
+            peripheral.discoverCharacteristics(nil, for: service)
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard let chars = service.characteristics else { return }
+        let sUUID = service.uuid.uuidString.uppercased()
+
         for char in chars {
-            if char.uuid == writeUUID {
-                writeCharacteristic = char
-            } else if char.uuid == notifyUUID {
+            let cUUID = char.uuid.uuidString.uppercased()
+            let canWrite = char.properties.contains(.write) || char.properties.contains(.writeWithoutResponse)
+            let canNotify = char.properties.contains(.notify) || char.properties.contains(.indicate)
+
+            if canNotify {
                 peripheral.setNotifyValue(true, for: char)
             }
+            if canWrite {
+                allWritableChars.append(char)
+                foundItems.append("S:\(sUUID.prefix(8)) -> W:\(cUUID.prefix(8))")
+            }
         }
-        if writeCharacteristic != nil {
+
+        selectBestWriteChannel()
+        debugLog = foundItems.isEmpty ? "ยังไม่พบช่อง Write" : "ช่องที่พบ: " + foundItems.joined(separator: " | ")
+
+        if let chosen = writeCharacteristic, !hasRunHandshake {
+            hasRunHandshake = true
+            statusMessage = "จับช่อง \(chosen.uuid.uuidString.prefix(8)) สำเร็จ กำลังจับคู่..."
             runHandshake()
         }
     }
 
-        func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+    private func selectBestWriteChannel() {
+        let priorityOrder: [(String, WatchProtocolMode)] = [
+            ("6E400002-B5A3-F393-E0A9-E50E24DCCA9D", .cdFitPro),
+            ("6E400002-B5A3-F393-E0A9-E50E24DCCA9F", .dfLaxasfit),
+            ("FF02", .dfLaxasfit),
+            ("6E400002-B5A3-F393-E0A9-E50E24DCCA9E", .cdFitPro),
+            ("FFF2", .cdFitPro),
+            ("FFE1", .cdFitPro)
+        ]
+
+        for (uuidPrefix, mode) in priorityOrder {
+            if let match = allWritableChars.first(where: { $0.uuid.uuidString.uppercased().hasPrefix(uuidPrefix) }) {
+                writeCharacteristic = match
+                protocolMode = mode
+                return
+            }
+        }
+
+        if let nonOTA = allWritableChars.first(where: { !$0.uuid.uuidString.uppercased().hasPrefix("AE0") }) {
+            writeCharacteristic = nonOTA
+            protocolMode = .cdFitPro
+        } else if let fallback = allWritableChars.first {
+            writeCharacteristic = fallback
+            protocolMode = .cdFitPro
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let data = characteristic.value else { return }
-        let bytes = [UInt8](data)
-        // ตอบกลับ ACK ตามโปรโตคอล OpenWatch (0xDC)
-        if bytes.count >= 6 {
-            let header = bytes[0]
-            let cmdGroup = bytes[3]
-            let needAck = bytes[4]
-            let subCmd = bytes[5]
+        let bytes = Array(data)
+        let hexPreview = bytes.prefix(10).map { String(format: "%02X", $0) }.joined(separator: " ")
+        debugLog = "ตอบกลับจาก \(characteristic.uuid.uuidString.prefix(6)): \(hexPreview)"
+
+        if bytes.count >= 6,
+           let header = bytes.first,
+           let cmdGroup = bytes.dropFirst(3).first,
+           let needAck = bytes.dropFirst(4).first,
+           let subCmd = bytes.dropFirst(5).first {
             if header == 0xCD && needAck != 0x00 {
-                let ackPacket: [UInt8] = [0xDC, 0x00, 0x05, cmdGroup, 0x00, subCmd, 0x00, 0x01, 0x00]
-                sendRawPacket(Data(ackPacket))
+                let ack: [UInt8] = [0xDC, 0x00, 0x05, cmdGroup, 0x00, subCmd, 0x00, 0x01, 0x00]
+                sendRawPacket(Data(ack))
             }
         }
     }
 
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if let error = error {
+            debugLog = "เขียนข้อมูลติดสิทธิ์: \(error.localizedDescription)"
+        }
+    }
 
-    // MARK: - OpenWatch (LJ736 / LaxaFit) Protocol Commands
+    // MARK: - Packet Builders (OpenWatch 0xCD & Laxasfit 0xDF)
 
-    private func makeFrame(cmdGroup: UInt8, subCmd: UInt8, payload: [UInt8] = []) -> Data {
-        let totalInnerLen = 5 + payload.count
+    private func makeCDFrame(cmdGroup: UInt8, subCmd: UInt8, payload: [UInt8] = []) -> Data {
+        let innerLen = 5 + payload.count
         var bytes: [UInt8] = [
             0xCD,
-            UInt8((totalInnerLen >> 8) & 0xFF),
-            UInt8(totalInnerLen & 0xFF),
+            UInt8((innerLen >> 8) & 0xFF),
+            UInt8(innerLen & 0xFF),
             cmdGroup,
             0x01,
             subCmd,
@@ -175,24 +241,54 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         return Data(bytes)
     }
 
+    private func makeDFFrame(cmdGroup: UInt8, subCmd: UInt8, payload: [UInt8] = []) -> Data {
+        let innerLen = 5 + payload.count
+        var body: [UInt8] = [
+            cmdGroup,
+            0x01,
+            subCmd,
+            UInt8((payload.count >> 8) & 0xFF),
+            UInt8(payload.count & 0xFF)
+        ]
+        body.append(contentsOf: payload)
+        let lenHi = UInt8((innerLen >> 8) & 0xFF)
+        let lenLo = UInt8(innerLen & 0xFF)
+        var sum: Int = 0xDF + Int(lenHi) + Int(lenLo)
+        for b in body { sum += Int(b) }
+        let cksum = UInt8(sum & 0xFF)
+
+        var packet: [UInt8] = [0xDF, lenHi, lenLo, cksum]
+        packet.append(contentsOf: body)
+        return Data(packet)
+    }
+
+    private func buildCommand(cmdGroup: UInt8, subCmd: UInt8, payload: [UInt8]) -> Data {
+        switch protocolMode {
+        case .cdFitPro:
+            return makeCDFrame(cmdGroup: cmdGroup, subCmd: subCmd, payload: payload)
+        case .dfLaxasfit:
+            return makeDFFrame(cmdGroup: cmdGroup, subCmd: subCmd, payload: payload)
+        }
+    }
+
     private func runHandshake() {
-        // 1. Bind
+        // 1. คำสั่ง Pair นำร่อง (สำคัญมากก่อนสั่งสั่นหรือส่งแจ้งเตือน)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self = self else { return }
-            let bind = self.makeFrame(cmdGroup: 0x13, subCmd: 0x03, payload: [0x01, 0x00, 0x00, 0x00, 0x00, 0x01])
-            self.sendRawPacket(bind)
+            let pairPkt = self.buildCommand(cmdGroup: 0x12, subCmd: 0x0A, payload: [0x02])
+            self.sendRawPacket(pairPkt)
         }
-        // 2. Sync Time (ใช้ปฏิทิน ค.ศ. เสมอ)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+        // 2. ซิงก์เวลาปัจจุบัน (ค.ศ.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
             guard let self = self else { return }
             self.syncTime()
         }
-        // 3. เปิดสวิตช์รับแจ้งเตือนบนนาฬิกา (16 flags)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [weak self] in
+        // 3. เปิดหมวดหมู่รับแจ้งเตือน 11 ช่องตามสเปก LaxaFit
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self = self else { return }
-            let enablePush = self.makeFrame(cmdGroup: 0x12, subCmd: 0x07, payload: Array(repeating: 0x01, count: 16))
-            self.sendRawPacket(enablePush)
-            self.statusMessage = "พร้อมส่งข้อมูลเข้านาฬิกาแล้ว!"
+            let enableFlags = Array(repeating: UInt8(0x01), count: 11)
+            self.sendRawPacket(self.buildCommand(cmdGroup: 0x12, subCmd: 0x07, payload: enableFlags))
+            self.statusMessage = "พร้อมส่งคำสั่ง BLE เข้านาฬิกาแล้ว!"
         }
     }
 
@@ -213,30 +309,30 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
             UInt8((packed >> 8) & 0xFF),
             UInt8(packed & 0xFF)
         ]
-        sendRawPacket(makeFrame(cmdGroup: 0x12, subCmd: 0x01, payload: payload))
+        sendRawPacket(buildCommand(cmdGroup: 0x12, subCmd: 0x01, payload: payload))
     }
 
     func findWatch() {
-        sendRawPacket(makeFrame(cmdGroup: 0x12, subCmd: 0x0B, payload: [0x01]))
-        statusMessage = "ส่งคำสั่งสั่นค้นหานาฬิกาแล้ว"
+        sendRawPacket(buildCommand(cmdGroup: 0x12, subCmd: 0x0B, payload: [0x01]))
+        statusMessage = "ส่งคำสั่งสั่นผ่านช่อง \(writeCharacteristic?.uuid.uuidString.prefix(8) ?? "-") แล้ว"
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            guard let self = self, self.isConnected else { return }
+            self.sendRawPacket(self.buildCommand(cmdGroup: 0x12, subCmd: 0x0B, payload: [0x00]))
+        }
     }
 
     func sendStepNotification(steps: Int, distanceKm: Double) {
-        let text = String(format: "Steps: %d ก้าว (%.2f กม.)", steps, distanceKm)
-        sendNotification(typeId: 0x03, text: text)
-    }
+        let text = String(format: "H9 Steps: %d ก้าว (%.2f กม.)", steps, distanceKm)
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let textBytes = utf8Truncated(cleanText, maxBytes: 90)
 
-    func sendNotification(typeId: UInt8 = 0x03, text: String) {
-        let cleanText = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanText.isEmpty else { return }
-
-        let textBytes = utf8Truncated(cleanText, maxBytes: 95)
-        var payload: [UInt8] = [typeId]
+        // Prefix 3 ไบต์ตามโค้ดจริงของ OpenWatch: iconCode=0x01 (SMS), 0x00, 0x00
+        var payload: [UInt8] = [0x01, 0x00, 0x00]
         payload.append(contentsOf: textBytes)
 
-        let packet = makeFrame(cmdGroup: 0x12, subCmd: 0x12, payload: payload)
-        sendRawPacket(packet)
-        statusMessage = "ส่งไปนาฬิกาแล้ว: \(cleanText)"
+        sendRawPacket(buildCommand(cmdGroup: 0x12, subCmd: 0x12, payload: payload))
+        statusMessage = "ยิง BLE ไปแล้ว: \(cleanText)"
     }
 
     private func utf8Truncated(_ text: String, maxBytes: Int) -> [UInt8] {
@@ -251,22 +347,27 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
 
     private func sendRawPacket(_ data: Data) {
         guard let peripheral = targetPeripheral, let char = writeCharacteristic else {
-            statusMessage = "ยังไม่ได้เชื่อมต่อนาฬิกา (ไม่พบช่อง AE01)"
+            statusMessage = "ยังไม่พบช่องส่งข้อมูลของนาฬิกา"
             return
         }
-        let chunkSize = max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))
+
+        let useWithResponse = char.properties.contains(.write) && !char.properties.contains(.writeWithoutResponse)
+        let writeType: CBCharacteristicWriteType = useWithResponse ? .withResponse : .withoutResponse
+        let maxLen = peripheral.maximumWriteValueLength(for: writeType)
+        let chunkSize = max(20, min(maxLen, 180))
+
         let bytes = Array(data)
-        var offset = 0
+        var startIdx = 0
         var chunkIndex = 0
 
-        while offset < bytes.count {
-            let end = min(offset + chunkSize, bytes.count)
-            let chunk = Data(bytes[offset..<end])
-            let delay = Double(chunkIndex) * 0.03
+        while startIdx < bytes.count {
+            let endIdx = min(startIdx + chunkSize, bytes.count)
+            let chunk = Data(bytes[startIdx..<endIdx])
+            let delay = Double(chunkIndex) * 0.04
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                peripheral.writeValue(chunk, for: char, type: .withoutResponse)
+                peripheral.writeValue(chunk, for: char, type: writeType)
             }
-            offset = end
+            startIdx = endIdx
             chunkIndex += 1
         }
     }
