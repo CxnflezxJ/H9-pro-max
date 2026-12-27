@@ -140,15 +140,22 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         }
     }
 
-    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let data = characteristic.value else { return }
-        let bytes = Array(data)
+        let bytes = [UInt8](data)
         // ตอบกลับ ACK ตามโปรโตคอล OpenWatch (0xDC)
-        if bytes.count >= 6 && bytes[0] == 0xCD && bytes != 0x00 {
-            let ack = Data([0xDC, 0x00, 0x05, bytes, 0x00, bytes, 0x00, 0x01, 0x00])
-            sendRawPacket(ack)
+        if bytes.count >= 6 {
+            let header = bytes[0]
+            let cmdGroup = bytes[3]
+            let needAck = bytes[4]
+            let subCmd = bytes[5]
+            if header == 0xCD && needAck != 0x00 {
+                let ackPacket: [UInt8] = [0xDC, 0x00, 0x05, cmdGroup, 0x00, subCmd, 0x00, 0x01, 0x00]
+                sendRawPacket(Data(ackPacket))
+            }
         }
     }
+
 
     // MARK: - OpenWatch (LJ736 / LaxaFit) Protocol Commands
 
